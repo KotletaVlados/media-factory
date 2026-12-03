@@ -45,6 +45,8 @@ HAS_EXIF = "Gemini вернул картинку с EXIF — повторите"
 # §19.4 (D39): a draft whose case is no longer stored writes no texts until «убрать»
 CASE_GONE = "кейс этого черновика удалён — нажмите «убрать»"
 NO_PHOTO = "у черновика нет фото"
+TEXT_LIMIT = 5000   # the longest text a card keeps (§8.6)
+VOICE_TOO_LONG = "Расшифровка не поместилась: текст станет длиннее 5 000 знаков. Сократите текст и повторите."
 
 
 class CaseGone(Refusal):
@@ -53,6 +55,14 @@ class CaseGone(Refusal):
 
     def __init__(self):
         super().__init__(CASE_GONE)
+
+
+class VoiceTooLong(Refusal):
+    """A dictation that would take a network's text past 5 000 characters: 409, nothing cut and
+    nothing written, never stored as the draft's `error` (the card says it; §8.5)."""
+
+    def __init__(self):
+        super().__init__(VOICE_TOO_LONG)
 
 
 class StaleBound(Refusal):
@@ -307,6 +317,23 @@ def checked_variants(data):
     return out
 
 
+def dictated(variant, network, transcript):
+    """A network's text with a dictation appended verbatim (§8.5): one space between them, or one
+    newline when the text ends with a newline, none when the text is empty. NFC, source `edited`,
+    exactly as typing stores it. Over 5 000 characters nothing is cut: the refusal keeps the text."""
+    if variant is None:
+        raise Refusal("сначала разверните тему")
+    transcript = transcript.strip()
+    if not transcript:
+        raise Refusal(f"Не удалось получить {WHAT['voice']} от Gemini", 502)
+    old = variant["text"]
+    joined = old + ("\n" if old.endswith("\n") else " " if old else "") + transcript
+    joined = unicodedata.normalize("NFC", joined)
+    if len(joined) > TEXT_LIMIT:
+        raise VoiceTooLong()
+    return {"text": joined, "lang": drafts.LANGS[network], "source": "edited"}
+
+
 class Service:
     def __init__(self, paths, clock, store, ledger, redactor, transport=None, log=None):
         self.paths, self.clock, self.store, self.ledger = paths, clock, store, ledger
@@ -375,6 +402,13 @@ class Service:
                 raise Refusal("выберите тему или впишите свою")
             if op == "regenerate" and network not in draft["variants"]:
                 raise Refusal("сначала разверните тему")
+            if op == "voice" and network:
+                # a dictation into a card: the card must exist and have room for one more
+                # character after the separator, or nothing is reserved or sent
+                if network not in draft["variants"]:
+                    raise Refusal("сначала разверните тему")
+                if len(draft["variants"][network]["text"]) + 2 > TEXT_LIMIT:
+                    raise VoiceTooLong()
             if op == "voice":
                 if not ((mime == "audio/webm" and audio.startswith(b"\x1a\x45\xdf\xa3")) or
                         (mime == "audio/ogg" and audio.startswith(b"OggS"))):
@@ -440,6 +474,8 @@ class Service:
             def apply(d):
                 if op == "topics":
                     d["topics"] = value["topics"]
+                elif op == "voice" and network:
+                    d["variants"][network] = dictated(d["variants"].get(network), network, value)
                 elif op == "voice":
                     d["topic"] = text((d["topic"] + " " + value).strip(), 2000, "тема")
                 else:
@@ -457,6 +493,8 @@ class Service:
                     d["error"] = None
             draft = self.store.update(did, apply)
             result = {"topics": draft["topics"]} if op == "topics" else (
+                dict(checked_variants({network: draft["variants"][network]})[network], network=network,
+                     transcript=value.strip()) if op == "voice" and network else
                 {"topic": draft["topic"], "transcript": value} if op == "voice" else
                 {"variants": checked_variants(draft["variants"])})
             return dict(result, rid=rid, parse_path=path)

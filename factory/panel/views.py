@@ -1213,6 +1213,8 @@ def _text_card(network, value, why, bounds):
             f'<textarea id="text-{n}" class="text-editor" rows="5">{esc(value["text"])}</textarea>'
             f'<div class="text-check">{_text_check(network, value)}</div>'
             f'<p class="save-status small" role="status"></p>'
+            f'<div class="text-voice">{_spend_button("voice", S.CREATE_JS["voice"] + " · " + bounds["voice"], why["voice"], aria_pressed="false")}'
+            f'<p class="voice-status small" role="status"></p></div>'
             f'<div class="regenerate-row"><input aria-label="Пожелание для {esc(S.CREATE_NETWORKS[network])}" '
             f'placeholder="{esc(S.CREATE_JS["wish"])}" maxlength="200" class="wish">'
             f'{_spend_button("regenerate", S.CREATE_JS["regenerate"] + " · " + bounds["regenerate"], why["regenerate"])}</div></article>')

@@ -567,6 +567,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 draft = panel.drafts.update(did, choose)
                 return self._json(200, {"topic": draft["topic"], "case": draft.get("case", "")})
             network = data.get("network", "")
+            if op == "voice":
+                # §8.5: the dictation's target is the query's `network` (the body is the audio);
+                # absent means the topic
+                targets = query.get("network") or [""]
+                network = targets[0]
+                if len(targets) != 1 or (network and network not in drafts.LANGS) or set(query) - {"network"}:
+                    raise Refusal("неверная сеть", 400)
             if op in ("text", "regenerate") and (not isinstance(network, str) or network not in drafts.LANGS):
                 raise Refusal("неверная сеть", 400)
             if op == "text":
@@ -598,7 +605,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 result = panel.ai.run(did, op, auto=auto, network=network, wish=wish,
                                       audio=raw if op == "voice" else b"", mime=ctype, shown=shown)
             except Refusal as exc:
-                if exc.status != 400 and not isinstance(exc, (gemini.CaseGone, gemini.StaleBound)):
+                if exc.status != 400 and not isinstance(exc, (gemini.CaseGone, gemini.StaleBound, gemini.VoiceTooLong)):
                     def error(d):
                         d["error"] = {"op": op, "network": network if isinstance(network, str) else "",
                                       "text": panel.redactor().redact(exc.message),

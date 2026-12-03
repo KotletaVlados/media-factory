@@ -574,6 +574,10 @@ dialog.day::backdrop { background: rgb(0 0 0 / .7); }
   background: var(--app); margin-bottom: 16px; }
 .text-editor { overflow-y: hidden; }
 .text-check p { margin-top: 4px; }
+/* a card's «Голос» (§8.5): the button, then its status line on its own row */
+.text-voice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 12px; }
+.text-voice .btn { max-width: 100%; white-space: normal; text-align: left; min-height: 32px; }
+.text-voice .voice-status { flex: 1 1 100%; margin: 0; }
 .regenerate-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .regenerate-row input { min-width: 0; flex: 1 1 200px; min-height: 32px; padding: 6px 8px; background: var(--surface);
   border: 1px solid var(--head); border-radius: 6px; }

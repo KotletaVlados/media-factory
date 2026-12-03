@@ -73,7 +73,7 @@ Decisions in force (the operator's forms and answers):
 | Suggest a topic, or I type one and we expand it | Topic cards from Gemini, based on the photo and the author profile (§8.3, §8.4). An own topic is typed or dictated (§8.3, §8.5). «Развернуть» expands it (§8.4) |
 | X short, LinkedIn business, Instagram one, Facebook another, for each audience | One text per network with its own language, length and angle (§8.4). «Профиль автора» names the audience of each network and goes into every request (§8.7) |
 | Minimum of movements | Three actions to four texts: drop a photo, tap a topic card, «Развернуть». Topics arrive without a click (§8.3) |
-| Type or dictate | Topic box plus «Голос», with Gemini transcription (§8.5) |
+| Type or dictate | Topic box plus «Голос», and a «Голос» in each of the four text cards that appends the dictation to that text, with Gemini transcription (§8.5, §8.6) |
 | Maybe process the photo, maybe not | Slice D′: one plain crop per network, automatic, centred or moved by one tap (§17). Slice C: ratio, frame and quote per network, and Gemini highlight styles of the operator, each optional, on the review page (§9, pinned in §18) |
 | One button sends everything | Slice D′: review every variant, then publish now or queue, three movements after the texts (§10, §17) |
 | USD 10 a month for AI, then ask | One ledger, reservation before every call, refusal in Russian, month shown on «Создать» (§11) |
@@ -507,7 +507,7 @@ scrolls. A failed request scrolls the error banner into view.
     up to 2 000 characters (a counter appears from 1 800). It autosaves 800 ms after
     typing stops through `POST /create/<id>/topic`, showing «сохранено».
   - **«Голос · до $0.02»** beside the topics button, above the cards (§8.5); the bound is
-    part of the button's text, and the timer shows once, in the button.
+    part of the button's text, and the timer shows once, in the button. The topic's button appends to the topic only; each text card has its own (§8.6).
   - **«Развернуть · до $0.05»**: the primary (green) button, in one fixed place directly
     under the topic box, with the hint «выберите тему или впишите свою» beside it; disabled
     while the box is empty. After any variant has `source: edited` it reads «Развернуть
@@ -609,6 +609,11 @@ write for a general audience.» **TASK**: the topic (expand and regenerate) and 
 
 ### 8.5 Voice: recording and transcription
 
+«Голос» stands in five places: beside the topic (the «Тема» heading) and inside each of the four
+text cards of §8.6. All five are the same code: the recording, its states and its words below are
+one behaviour, and only the target differs. The topic's button appends to `topic` as before; a
+card's button appends to that network's text (see «A card's dictation» at the end of this section).
+
 - «Голос» calls `getUserMedia({audio: true})` and records with `MediaRecorder` as
   `audio/webm;codecs=opus`. Otherwise it uses `audio/ogg;codecs=opus` or `audio/webm`,
   checked with `isTypeSupported` (B4), with `audioBitsPerSecond: 32000`. If neither type
@@ -642,6 +647,41 @@ POST …/v1beta/interactions          (headers as §8.4)
   localhost» (`navigator.mediaDevices` undefined, B1), «расшифровка…».
 - There is no playback: the transcript in the box is what the operator checks and edits.
 
+**A card's dictation (`?network=`).** The audio route takes an optional query `network=x|linkedin|
+instagram|facebook`; no query (or an empty value) is the topic. Any other value, a repeated
+`network`, or any other query key is refused with 400 «неверная сеть» before the body is
+read into a reservation. The body, its limit, the signature check, the model, the prompt and the
+reservation are the topic's, so the bound of §11.2 and the ledger row (`op: voice`) are the same.
+Before the reservation a card with no text yet answers 409 «сначала разверните тему», and a card
+that has no room for one more character after the separator (its text is 4 999 characters or more)
+answers 409 with the refusal below; neither sends or reserves anything.
+
+- On success the transcript (outer whitespace trimmed, nothing else changed: no translation, no
+  rewriting) is appended to the end of that network's stored text under `.lock`, after one space,
+  or one newline when the text ends with a newline, or with no separator when the text is empty. The
+  result is stored exactly as typing stores it (`POST /create/<id>/text`, §8.6): NFC, `source:
+  "edited"`, the card's own `lang`. The other three texts and the topic are not touched.
+- The answer is the variant as `checked_variants` gives it (`text`, `lang`, `source`, `counts`,
+  `errors`, `line`, `problems`) plus `network`, `transcript` and `month`. The card puts `text`
+  into its editor and redraws its count line from `line` and `problems`; JavaScript keeps no
+  counting rule. The editor is read-only while the call runs, so nothing typed meanwhile can
+  be overwritten, and the card's own pending autosave is flushed first.
+- **Over 5 000 characters.** If the text with the dictation would be longer than 5 000
+  characters, nothing is written and nothing is cut: 409 «Расшифровка не поместилась: текст станет
+  длиннее 5 000 знаков. Сократите текст и повторите.» The call was paid and settled, so the ledger shows
+  it. The refusal is not stored as the draft's `error` and is not shown in the page's top banner:
+  it stands once, in the card's own voice line (`role="alert"`, `--red`), above «Повторить
+  расшифровку». The page keeps the recording, and the retry sends the same bytes to the same
+  card, so the operator shortens the text and retries.
+- The card's voice line is under its button; «расшифровка…» and «сохранено» are on the card's
+  save line (the topic's are on «Тема»). Other failures keep the same two parts, the reason in the
+  card and the retry.
+- **One recording on the page.** While any «Голос» records, every other «Голос» button is
+  disabled (it keeps its label and width) and so are the other spend buttons, exactly as the
+  topic's recording disables them today; the recording's own button is the only live one and
+  reads «Стоп · m:ss». Starting a recording clears every voice line, so a stale retry
+  cannot send while another recording runs.
+
 ### 8.6 Editing the texts
 
 After «Развернуть», «Тексты» shows four cards in this order: X, LinkedIn, Instagram,
@@ -659,6 +699,9 @@ Facebook. Each card has:
   from the poster's `errors` reaches the card.
 - **Regenerate row**: one input «пожелание: короче, без хештегов…» (at most 200
   characters) and «Перегенерировать · до $0.05».
+
+- **Voice row**: «Голос · до $0.02» under the count line, with its own voice line (§8.5): the
+  same recording as the topic's, and its transcript is appended to this card's text.
 
 Typing autosaves 800 ms after the last key through `POST /create/<id>/text` (JSON
 `{network, text}`). The server refuses more than 5 000 characters with «текст длиннее 5 000
@@ -932,7 +975,7 @@ thinking included (G5). Audio is bounded by its length at Opus's lowest bitrate:
 | Topics (3.8 Flash) | template + profile 3 000 ch + photo ≈ 16 100 | 2 000 | до $0.02 / до $0.04 | ≈ $0.005 |
 | Expand (3.8 Flash) | + topic 2 000 ch ≈ 24 100 | 6 000 | до $0.05 / до $0.09 | ≈ $0.011 |
 | Regenerate (3.8 Flash) | + text 5 000 ch + wish 200 ch ≈ 44 900 | 2 500 | до $0.05 / до $0.09 | ≈ $0.005 |
-| Voice (3.5 Flash-Lite) | 1 MB body → ≤ 1 399 s × 32 + prompt ≈ 45 800 | 2 000 | до $0.02 / до $0.02 | ≈ $0.001 |
+| Voice (3.5 Flash-Lite), the topic's and each card's | 1 MB body → ≤ 1 399 s × 32 + prompt ≈ 45 800 | 2 000 | до $0.02 / до $0.02 | ≈ $0.001 |
 | Highlight (Nano Banana 2.1, C) | prompt ≤ 1 KB + 512 + photo 2 240 (upper bound; no `resolution` is sent, G17 unconfirmed) | one 2K image 1 680 + 1 000, all at $30.00/MTok | до $0.09 / до $0.09 | ≈ $0.06 (U until LC3) |
 
 Settling prices `total_input_tokens` at the input rate and `total_output_tokens +
@@ -1045,7 +1088,7 @@ and `audio`; non-form kinds dispatch to their handler after the CSRF header chec
 | `/files/photos` (existing) | image | `orig` 25 MB, `thumb`/`view` 2 MB | `image/jpeg`, `image/png`, `image/webp` | A (B′ adds the default folder) |
 | `/create/profile` | form | 16 KB | form | B′ |
 | `/create/new`, `/create/<id>/topics`, `/topic`, `/expand`, `/regenerate`, `/text` | json | 64 KB | `application/json` | B′ |
-| `/create/<id>/voice` | audio | 1 MB | `audio/webm`, `audio/ogg` | B′ |
+| `/create/<id>/voice[?network=<n>]` | audio | 1 MB | `audio/webm`, `audio/ogg` | B′ (the `network` target: §8.5) |
 | `/create/<id>/image` | image | 8 MB | `image/jpeg` | D′ (C reuses it) |
 | `/create/<id>/focus` | json | 64 KB | `application/json` | D′ |
 | `/create/<id>/highlight`, `/settings` | json | 64 KB | `application/json` | C |
@@ -1339,6 +1382,9 @@ Two fixtures carry the states. FakeGemini runs in process in both.
 | `create-topics` | «create»: a draft with 5 topics, the second chosen | the five card titles, «выбрано»; «Развернуть · до $0.05» stands directly under the topic box: on the first screen from 1 000 px (probe: 1 000 × 700 and 1 280 × 800), and after a card tap on a narrow page, which scrolls it into view (probe in `create-behaviour`, every width) |
 | `create-own-topic` | «create»: a draft with a typed topic, no topics, `topics_auto: "done"` | the typed topic in the box, «Предложить темы · до $0.02», «Развернуть · до $0.05» enabled |
 | `create-voice` | «create-live»: the width's own-topic draft; probe: oscillator stream, «Голос» clicked, 1.2 s live | «Стоп · 0:01» (the timer shows once, in the button) |
+| `create-voicecard-recording` | «create-live»: the width's draft with four texts; probe: oscillator stream, the LinkedIn card's «Голос» clicked, 1.2 s live | «Стоп · 0:01» on that card's button (the timer shows once); the other four «Голос» buttons and every spend button disabled |
+| `create-voicecard-done` | same draft; probe records, stops, waits for FakeGemini's transcript | the LinkedIn text is the old text, a space and the transcript; «сохранено» on the card's save line; the count line equals the server's; the stored text equals the card; the posted URL ends `/voice?network=linkedin`; every «Голос» is back to «Голос · до $0.02» |
+| `create-voicecard-over` | same, with the Facebook text at 4 990 characters | the card's voice line reads «Расшифровка не поместилась: текст станет длиннее 5 000 знаков…» above «Повторить расшифровку»; the text is unchanged on the card and in the draft; no «сохранено» and no top banner |
 | `create-expand-texts` | «create-live»: the width's topics draft with no texts; probe taps the last card, waits for «сохранено», clicks «Развернуть» and waits for the four texts | after the tap the box and «Развернуть» are on the screen with their margin kept after «сохранено»; after the texts arrive «Тексты» and the first card's editor are on the screen; from 1 000 px the page has not scrolled |
 | `create-expand-loading` | «create-live»: the width's topics draft; probe clicks «Развернуть»; FakeGemini holds | «Gemini пишет тексты…» in the «Тексты» heading row (none in «Тема»), a dimmed, disabled «Развернуть · до $0.05» |
 | `create-drop` (functional, not framed) | «create-live» at `/create`; probe passes a generated JPEG named `drop-<width>.jpg` to the drop handler | probe JSON: three upload posts, one `/create/new`, the navigation URL, and one new index row with that name |
@@ -1409,7 +1455,7 @@ call into a failure. `GEMINI_API_KEY` joins `CANARIES` with a canary value, and
 | `tests/test_author_budget.py` | Reserve, settle, month total, cap refusal with zero sends, two-thread race, statuses per HTTP class, button bound ≥ reserved bound (15, 16) | No transport; temp state folder; threads |
 | `tests/test_author_drafts.py` | Create, id pattern, per-field writes under the lock, `topics_auto` once, list cache key and rebuild, 500 cap, traversal and symlink refusals (5, 13) | Temp content folder |
 | `tests/test_author_profile.py` | Limits, save and load, prompt block, empty profile (14) | Temp content folder |
-| `tests/test_author_create.py` | Every route over `http.client` on port 0: statuses, Host, Origin, CSRF, length and type; `/` redirect and tab bar; default folder including the race and the wrong-lane refusal; recent photos and drafts lists; topics, expand, regenerate, text edits with `check_text` counts and over-limit texts; voice in and no audio on disk; budget and key states; canaries in pages, JSON and the captured log; Медиатека chip (1–18) | `server.make_server(..., ai_transport=FakeTransport)`; the panel fixture's «create» builder |
+| `tests/test_author_create.py` | Every route over `http.client` on port 0: statuses, Host, Origin, CSRF, length and type; `/` redirect and tab bar; default folder including the race and the wrong-lane refusal; recent photos and drafts lists; topics, expand, regenerate, text edits with `check_text` counts and over-limit texts; voice in and no audio on disk; a card's dictation (`?network=`: the append and its separators, NFC and `edited`, the 5 000 refusal with the text kept, the refusals before any spend, the same bound and ledger row, a vendor failure and its retry, the five buttons); budget and key states; canaries in pages, JSON and the captured log; Медиатека chip (1–18) | `server.make_server(..., ai_transport=FakeTransport)`; the panel fixture's «create» builder |
 | Existing `tests/test_panel_server.py`, `tests/test_panel_tabs.py` | Updated only for the redirect and the tab labels (2) | — |
 | `tools/visual_check.py` | The states of §16.2, plus probe-mode functional checks: the drop path (4), the voice path with an oscillator stream (7), `MFAuthor.makeCopies` and the slice A upload loop unchanged (2) | An in-process `FakeGemini` passed to `make_server`, which answers by op (taken from the schema or the audio block) and by draft id: canned Russian topics; English and Ukrainian texts, one X text of 312 weighted characters; a 503 for the error draft; a hold on an `Event` released at teardown for the loading states. The probe replaces `getUserMedia` with an `AudioContext` oscillator `MediaStream` and counts `fetch` calls |
 
@@ -1418,7 +1464,7 @@ following to `build_data`:
 
 - `my-photos` with 12 photos stored through `photos.store`;
 - the five static drafts of §16.2, or, with `live_widths`, one draft per width and state
-  for the «create-live» states;
+  for the «create-live» states (including the three `voicecard-*` drafts, the last with a Facebook text of 4 990 characters);
 - a filled profile;
 - optionally a ledger with one `ok` row of the given amount, in the current UTC month.
 

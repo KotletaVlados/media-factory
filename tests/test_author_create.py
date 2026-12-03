@@ -173,6 +173,134 @@ class CreateTest(pf.PanelCase):
         self.assertEqual(status, 415)
         self.assertEqual(len(self.transport.requests), 1)
 
+    def dictate(self, network, words, blob=b"OggS" + b"fake-voice" * 50, query=None):
+        self.transport.add(pf.gemini_reply(words))
+        suffix = "?network=" + network if query is None else query
+        return self.call("voice", raw=blob, ctype="audio/ogg", path=self.base + "/voice" + suffix)
+
+    def test_voice_into_a_network_appends_verbatim_and_saves_like_typing(self):
+        self.expand()
+        before = self.store.load(self.did)
+        old = before["variants"]["linkedin"]["text"]
+        reserved = []
+        def check(req):
+            reserved.append(self.rows()[-1]["status"])
+            return pf.gemini_reply("  Привіт, світе — as is.  ")
+        self.transport.add(check)
+        status, value = self.call("voice", raw=b"OggS" + b"x" * 90, ctype="audio/ogg; codecs=opus",
+                                  path=self.base + "/voice?network=linkedin")
+        self.assertEqual((status, reserved), (200, ["reserved"]))
+        # verbatim, one space after a text that does not end with a newline
+        self.assertEqual(value["text"], old + " Привіт, світе — as is.")
+        self.assertEqual(value["transcript"], "Привіт, світе — as is.")
+        self.assertEqual((value["network"], value["source"], value["lang"]), ("linkedin", "edited", "en"))
+        self.assertEqual(value["counts"], rules.check_text("linkedin", value["text"]).counts)
+        self.assertEqual(value["line"], gemini.present("linkedin", value["text"])["line"])
+        after = self.store.load(self.did)
+        self.assertEqual(after["variants"]["linkedin"],
+                         {"text": value["text"], "lang": "en", "source": "edited"})
+        for n in ("x", "instagram", "facebook"):
+            self.assertEqual(after["variants"][n], before["variants"][n])
+        self.assertEqual(after["topic"], before["topic"])
+        # the same ledger row and bound as the topic's voice
+        row = self.rows()[-1]
+        self.assertEqual(row["status"], "ok")
+        reserve = [r for r in self.rows() if r.get("status") == "reserved"][-1]
+        self.assertEqual((reserve["op"], reserve["rid"] == row["rid"], reserve["model"]), ("voice", True, "gemini-3.5-flash-lite"))
+        self.assertIn(">Голос · до $0.02<", self.get(self.base)[2])
+        body = self.transport.requests[-1].body
+        self.assertEqual(json.loads(body)["model"], "gemini-3.5-flash-lite")
+
+    def test_voice_into_a_network_separators_and_nfc(self):
+        self.expand()
+        for stored, words, expected in (
+                ("line\n", "next", "line\n\nnext"), ("", "first", "first"),
+                ("tail", "cafe\u0301", "tail café"), ("a b", "c", "a b c")):
+            self.call("text", {"network": "x", "text": stored})
+            status, value = self.dictate("x", words)
+            self.assertEqual((status, value["text"]), (200, expected))
+            self.assertEqual(self.store.load(self.did)["variants"]["x"]["text"], expected)
+
+    def test_voice_into_a_network_over_5000_is_refused_and_nothing_is_cut(self):
+        self.expand()
+        old = "a" * 4990
+        self.call("text", {"network": "facebook", "text": old})
+        self.transport.requests.clear()
+        # a dictation that does not fit: paid, refused whole, the text stays as it was
+        status, value = self.dictate("facebook", "b" * 10)
+        self.assertEqual(status, 409)
+        self.assertEqual(value["error"], gemini.VOICE_TOO_LONG)
+        self.assertIn("5 000 знаков", value["error"])
+        self.assertEqual(self.store.load(self.did)["variants"]["facebook"]["text"], old)
+        self.assertEqual(len(self.transport.requests), 1)
+        self.assertIsNone(self.store.load(self.did)["error"])   # a refusal the card says, not the banner
+        self.assertEqual(self.rows()[-1]["status"], "ok")
+        # exactly 5 000 fits
+        status, value = self.dictate("facebook", "b" * 9)
+        self.assertEqual((status, len(value["text"])), (200, 5000))
+        # a full card refuses before any reservation or request
+        rows, sent = len(self.rows()), len(self.transport.requests)
+        status, value = self.dictate("facebook", "c")
+        self.assertEqual((status, value["error"]), (409, gemini.VOICE_TOO_LONG))
+        self.assertEqual((len(self.rows()), len(self.transport.requests)), (rows, sent))
+        self.assertEqual(len(self.store.load(self.did)["variants"]["facebook"]["text"]), 5000)
+
+    def test_voice_target_validation_before_any_spend(self):
+        status, value = self.dictate("x", "words")   # no texts yet
+        self.assertEqual((status, value["error"]), (409, "сначала разверните тему"))
+        self.assertFalse(self.transport.requests)
+        self.transport.queue.clear()
+        self.expand()
+        self.transport.requests.clear(); self.transport.queue.clear()
+        rows = len(self.rows())
+        for query in ("?network=twitter", "?network=x&network=linkedin", "?network=x&b=1", "?b=1",
+                      "?network=%2e%2e", "?network=X", "?network=%20"):
+            status, value = self.dictate("", "words", query=query)
+            self.assertEqual((status, value["error"]), (400, "неверная сеть"), query)
+        self.assertEqual((len(self.rows()), len(self.transport.requests)), (rows, 0))
+        self.transport.queue.clear()
+        # no `network` is the topic, exactly as before
+        self.call("topic", {"topic": "Typed"})
+        status, value = self.dictate("", "слова", query="")
+        self.assertEqual((status, value["topic"], "variants" in value), (200, "Typed слова", False))
+        self.assertEqual(self.store.load(self.did)["variants"]["x"]["source"], "gemini")
+
+    def test_voice_into_a_network_obeys_the_budget_guard_and_stays_read_only_when_sent(self):
+        self.expand()
+        ledger = self.srv.panel.ai_ledger
+        rid = ledger.reserve("expand", Decimal("9.99"), Decimal(10), self.did)
+        ledger.settle(rid, "ok", actual=Decimal("9.99"))
+        self.transport.requests.clear()
+        status, value = self.dictate("x", "words")
+        self.assertEqual(status, 409)
+        self.assertIn("Бюджет ИИ на ноябрь исчерпан", value["error"])
+        self.assertIn("«Голос»", value["error"])
+        self.assertFalse(self.transport.requests)
+
+    def test_voice_into_a_network_vendor_failure_keeps_the_text_and_settles(self):
+        self.expand()
+        old = self.store.load(self.did)["variants"]["instagram"]["text"]
+        self.transport.add(resp(503, {"error": "busy"}))
+        status, value = self.call("voice", raw=b"OggS" + b"x" * 90, ctype="audio/ogg",
+                                  path=self.base + "/voice?network=instagram")
+        self.assertEqual(status, 502)
+        self.assertEqual(self.store.load(self.did)["variants"]["instagram"]["text"], old)
+        self.assertEqual(self.rows()[-1]["status"], "unknown")
+        # the retry is a real request with the same bytes and lands in the same card
+        status, value = self.dictate("instagram", "ще раз")
+        self.assertEqual((status, value["text"]), (200, old + " ще раз"))
+
+    def test_text_cards_each_draw_their_own_voice_button_with_the_bound(self):
+        self.expand()
+        body = self.get(self.base)[2]
+        self.assertEqual(body.count('data-op="voice"'), 5)   # the topic and four cards
+        for n in ("x", "linkedin", "instagram", "facebook"):
+            card = body.split(f'data-network="{n}"', 1)[1].split("</article>", 1)[0]
+            self.assertEqual(card.count('data-op="voice"'), 1, n)
+            self.assertIn("Голос · до $0.02</button>", card)
+            self.assertIn('aria-pressed="false"', card)
+            self.assertIn('class="voice-status small" role="status"', card)
+
     def test_key_missing_ignores_process_key_and_leaves_manual_actions(self):
         with open(self.fx.paths.env_file, encoding="utf-8") as fh:
             lines = [line for line in fh if not line.startswith("GEMINI_API_KEY=")]

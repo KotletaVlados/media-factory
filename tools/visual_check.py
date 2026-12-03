@@ -29,6 +29,10 @@ the file). Run 2 is a clean run of one new file: the page reload is stubbed, the
 must come back as the done line. Runs 3 and 4 stub fetch (no connection, then a stale-token
 403) and must stop after one request; the buttons must look disabled while the first waits.
 
+`create-voicecard-recording|done|over` drive «Голос» in a text card (§8.5): the recording with every other
+voice and spend button locked, the dictation appended to the card's text with the server's count line, and
+the over-5 000 refusal that keeps the text whole beside «Повторить расшифровку».
+
 The authoring states (authoring.md §16) are judged on the unscrolled first screen, except the two anchor
 states that load with #texts; `create-behaviour` drives the browser behaviour of acceptance items 6, 7
 and 9 against FakeGemini (card tap, 800 ms autosave of the topic box and a text card, the empty box,
@@ -206,7 +210,7 @@ class Chrome:
                                   " return p ? p.textContent : null; })()", 60)
             result = json.loads(raw)
             page.screenshot(png)
-            if "probe_create=create-voice" in url:
+            if re.search(r"probe_create=create-voice(&|$)", url):   # not create-voicecard-*
                 result["author_voice"] = page.evaluate("window.MFProbeVoiceFinish()", await_promise=True)
             if any(k in url for k in ("probe_send=review-confirm", "probe_send=review-delete",
                                       "probe_case=cases-delete", "probe_case=review-text-only-confirm")):
@@ -1322,7 +1326,8 @@ def main(argv=None) -> int:
     # not occupy another state's panel (voice has to be able to transcribe).
     # The shared fixture still has a different draft for each mutation.
     for w in widths:
-        for kind in ("topics-loading", "expand-loading", "expand-texts", "voice", "drop", "behaviour", "autoretry"):
+        for kind in ("topics-loading", "expand-loading", "expand-texts", "voice", "drop", "behaviour", "autoretry",
+                     "voicecard-recording", "voicecard-done", "voicecard-over"):
             servers[f"create-live-{kind}-{w}"] = start(create_live, fake)
     servers["send"] = start(send, publish=send_fake)
     servers["send-problems"] = start(send_bad)
@@ -1394,7 +1399,8 @@ def main(argv=None) -> int:
         "files-mediateka": ("create", "/files"), "files-mine": ("create", "/files?folder=my-photos"),
     }
     states += [(name, url(fixture, path)) for name, (fixture, path) in author_paths.items()]
-    states += [("create-" + name, "") for name in ("topics-loading", "expand-loading", "expand-texts", "voice", "drop", "behaviour", "autoretry")]
+    states += [("create-" + name, "") for name in ("topics-loading", "expand-loading", "expand-texts", "voice", "drop", "behaviour", "autoretry",
+                                                      "voicecard-recording", "voicecard-done", "voicecard-over")]
     # the 409 refusal: starting the draft with validation problems
     pages = os.path.join(scratch, "pages")
     os.makedirs(pages)
@@ -1547,7 +1553,8 @@ def main(argv=None) -> int:
                 json.dump(result, fh, ensure_ascii=False, indent=2)
             return state, w, result, min(max(h, int(result.get("height", h))), FULL_MAX)
         if state in author_paths or state in ("create-topics-loading", "create-expand-loading", "create-expand-texts",
-                                              "create-voice", "create-drop", "create-behaviour", "create-autoretry"):
+                                              "create-voice", "create-drop", "create-behaviour", "create-autoretry",
+                                              "create-voicecard-recording", "create-voicecard-done", "create-voicecard-over"):
             if not address:
                 name = state[len("create-"):]
                 path = "/create" if name == "drop" else "/create/" + create_live.create_ids[f"{name}-{w}"]

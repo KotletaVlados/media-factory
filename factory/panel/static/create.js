@@ -6,7 +6,7 @@
   const C = JSON.parse(root.dataset.create), T = C.strings;
   const $ = (selector, inRoot = root) => inRoot.querySelector(selector);
   const all = (selector, inRoot = root) => Array.from(inRoot.querySelectorAll(selector));
-  let busy = false, recording = false, disposed = false;
+  let busy = false, recording = false, disposed = false, activeVoice = null;
   let navigate = url => window.location.assign(url);
   let reload = () => window.location.reload();
   const report = (el, message) => { el.textContent = message; };
@@ -51,7 +51,7 @@
     busy = value;
     all("button, input", root).forEach(b => {
       if (b.matches("[data-op]")) {
-        b.disabled = value || (recording && b.dataset.op !== "voice") || !!C.why[b.dataset.op] || (b.dataset.op === "expand" && !$("#topic").value.trim());
+        b.disabled = value || (recording && (b.dataset.op !== "voice" || b !== activeVoice)) || !!C.why[b.dataset.op] || (b.dataset.op === "expand" && !$("#topic").value.trim());
       } else if (b.matches(".topic-card, [data-recent], #create-file, [data-nophoto], #attach-file, [data-case-remove]")) { b.disabled = value; }
     });
     root.setAttribute("aria-busy", String(value));
@@ -327,7 +327,14 @@
       const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.dataset.op = "regenerate";
       b.textContent = T.regenerate + " · " + C.bounds.regenerate;
       b.title = C.why.regenerate || ""; b.disabled = !!C.why.regenerate;
-      row.append(wish, b); card.append(h, el, box, saved, row);
+      row.append(wish, b);
+      const voiceRow = document.createElement("div"); voiceRow.className = "text-voice";
+      const vb = document.createElement("button"); vb.type = "button"; vb.className = "btn"; vb.dataset.op = "voice";
+      vb.setAttribute("aria-pressed", "false"); vb.textContent = T.voice + " · " + C.bounds.voice;
+      vb.title = C.why.voice || ""; vb.disabled = !!C.why.voice;
+      const vs = document.createElement("p"); vs.className = "voice-status small"; vs.setAttribute("role", "status");
+      voiceRow.append(vb, vs);
+      card.append(h, el, box, saved, voiceRow, row);
       const old = only && container.querySelector('[data-network="' + n + '"]');
       if (old) { old.replaceWith(card); } else { container.appendChild(card); }
       check(card, variants[n]); bindText(card);
@@ -348,85 +355,112 @@
     if (C.why[op]) { error(C.why[op]); return; }
     setBusy(true);
     // The loading line stands where the result will: «Тексты» for texts, «Тема» for topics and voice.
-    const line = op === "regenerate" || op === "expand" ? $(".text-ai-status") : $(".ai-status");
+    // A dictation into a card says «расшифровка…» on that card's own status line.
+    const target = op === "voice" ? data.network || "" : "";
+    const card = target ? $('.create-text[data-network="' + target + '"]') : null;
+    let done = "";
+    const line = card ? $(".save-status", card) : op === "regenerate" || op === "expand" ? $(".text-ai-status") : $(".ai-status");
     const placeholder = op === "expand" ? $(".text-cards .empty") : null;
     if (placeholder) { placeholder.hidden = true; }
     if (op === "expand") { document.getElementById("texts").scrollIntoView({block: "start"}); }
     const message = op === "topics" ? T.topics_loading : op === "voice" ? T.transcribing : T.expand_loading;
     report(line, message);
     const writing = op === "expand" ? all(".text-editor") : op === "regenerate" ?
-      all('[data-network="' + data.network + '"] .text-editor') : [];
+      all('[data-network="' + data.network + '"] .text-editor') : card ? [$(".text-editor", card)] : [];
     writing.forEach(el => { el.readOnly = true; });
     try {
-      if (op === "voice") { await saveTopic(); }
+      if (op === "voice") { await (card ? savers.get($(".text-editor", card))() : saveTopic()); }
       if (op === "expand" || op === "regenerate") {
         await saveTopic();
         await Promise.all(Array.from(savers.entries()).filter(([el]) => el !== topic).map(([, flush]) => flush()));
       }
       const body = audio || (op === "voice" ? data : Object.assign({}, data, {bound: shownBound(op)}));
-      const result = await post(base + "/" + op, body, mime || "application/json");
+      const result = await post(base + "/" + op + (target ? "?network=" + encodeURIComponent(target) : ""), body, mime || "application/json");
       if (activeError === op) { $(".create-error").hidden = true; activeError = ""; }
       if (op === "topics") { $("[data-op=topics]").hidden = false; }
       if (op === "topics") { renderTopics(result.topics); }
       if (result.variants) { renderTexts(result.variants, op === "regenerate" ? data.network : ""); }
       if (op === "expand") { revealTexts(); }
-      if (op === "voice") {
+      if (card) {
+        // appended on the server to the saved text (read-only meanwhile); the server's line is the count
+        const el = $(".text-editor", card);
+        el.value = result.text; el.dataset.saved = result.text; resize(el);
+        D.variants[target] = {text: result.text, lang: result.lang, source: "edited"};
+        check(card, result); expandLabel();
+        voiceJob = null; done = T.saved; $(".voice-status", card).replaceChildren();
+      } else if (op === "voice") {
         if (topic.value !== topic.dataset.saved) {
           topic.value = (topic.value + " " + result.transcript).trim();
           await saveTopic();
         } else { topic.value = result.topic; topic.dataset.saved = result.topic; }
         resize(topic); markChosen();
-        voiceBlob = null; report($(".voice-status"), T.saved);
+        voiceJob = null; report($(".voice-status"), T.saved);
       }
       return result;
     } catch (err) {
-      activeError = op;
+      if (!card) { activeError = op; }
       if (err.bound) { C.bounds[op] = err.bound; refreshBounds(); }
       // The automatic topics request is spent once on the server; a retry is a real request.
-      error(err.message, op === "voice" ? null : () => ai(op, op === "topics" ? {} : data, audio, mime), op);
+      // A card's failed dictation says why on its own card, once, next to its retry.
+      if (!card) error(err.message, op === "voice" ? null : () => ai(op, op === "topics" ? {} : data, audio, mime), op);
       // the banner's «Повторить» is the one button for a failed topics request
       if (op === "topics") { $("[data-op=topics]").hidden = true; }
       // «Развернуть» scrolled to «Тексты» when it started: the reason is read where it is shown
       if (op === "expand") { $(".create-error").scrollIntoView({block: "nearest"}); }
-      if (op === "voice") { showVoiceRetry(); }
+      if (op === "voice") { showVoiceRetry(card ? $(".voice-status", card) : $(".voice-status"), card ? err.message : ""); }
     } finally {
-      writing.forEach(el => { el.readOnly = false; }); report(line, ""); setBusy(false);
+      writing.forEach(el => { el.readOnly = false; }); report(line, done); setBusy(false);
       if (placeholder) { placeholder.hidden = false; }
     }
   }
   $("[data-op=topics]").addEventListener("click", () => ai("topics"));
   $("[data-op=expand]").addEventListener("click", () => ai("expand"));
   all("[data-retry]").forEach(b => b.addEventListener("click", () => ai(b.dataset.retry, {network: b.dataset.network})));
-  const voice = $("[data-op=voice]");
-  let recorder, stream, chunks = [], voiceBlob, voiceMime, started, ticker, stopping = false;
+  let recorder, stream, chunks = [], voiceJob, started, ticker, stopping = false;
   function mediaType() {
     if (!window.MediaRecorder) { return ""; }
     return ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/webm"].find(t => MediaRecorder.isTypeSupported(t)) || "";
   }
-  function showVoiceRetry() {
-    const line = $(".voice-status"); line.replaceChildren();
+  // each «Голос» button has its own status line: the topic's in the heading, a card's under its button
+  const voiceLine = b => $(".voice-status", b.closest(".text-voice") || b.closest(".topic-heading"));
+  const voiceTarget = b => { const card = b.closest(".create-text"); return card ? card.dataset.network : ""; };
+  function showVoiceRetry(line, message) {
+    line.replaceChildren();
+    if (message) {
+      const p = document.createElement("p"); p.className = "k-bad"; p.setAttribute("role", "alert");
+      p.textContent = message; line.appendChild(p);
+    }
     const b = document.createElement("button"); b.type = "button"; b.className = "btn"; b.textContent = T.voice_retry;
-    b.addEventListener("click", () => ai("voice", {}, voiceBlob, voiceMime)); line.appendChild(b);
+    b.addEventListener("click", () => {
+      if (recording || !voiceJob) { return; }
+      ai("voice", {network: voiceJob.network}, voiceJob.blob, voiceJob.mime);
+    });
+    line.appendChild(b);
   }
   function stopTracks() { if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; } }
   function stopVoice(send = true) {
     clearInterval(ticker);
     if (recorder && recorder.state !== "inactive") { stopping = !send; recorder.stop(); }
     recording = false;
-    stopTracks(); voice.textContent = T.voice + " · " + C.bounds.voice; voice.setAttribute("aria-pressed", "false");
+    stopTracks();
+    if (activeVoice) {
+      activeVoice.textContent = T.voice + " · " + C.bounds.voice; activeVoice.setAttribute("aria-pressed", "false");
+    }
+    if (!send) { activeVoice = null; setBusy(busy); }
   }
   function tick() {
     const elapsed = Math.floor((Date.now() - started) / 1000);
     const time = Math.floor(elapsed / 60) + ":" + String(elapsed % 60).padStart(2, "0");
-    voice.textContent = T.stop + " · " + time;
+    activeVoice.textContent = T.stop + " · " + time;
     if (elapsed >= 120) { stopVoice(); }
   }
-  voice.addEventListener("click", async () => {
-    if (recorder && recorder.state === "recording") { stopVoice(); return; }
+  async function toggleVoice(voice) {
+    if (recorder && recorder.state === "recording") { if (voice === activeVoice) { stopVoice(); } return; }
     if (busy) { return; }
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { report($(".voice-status"), T.voice_context); return; }
+    const line = voiceLine(voice), network = voiceTarget(voice);
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { report(line, T.voice_context); return; }
     const mime = mediaType();
-    if (!mime) { report($(".voice-status"), T.voice_unsupported); return; }
+    if (!mime) { report(line, T.voice_unsupported); return; }
     setBusy(true);
     try {
       stream = await navigator.mediaDevices.getUserMedia({audio: true});
@@ -434,17 +468,25 @@
       recorder = new MediaRecorder(stream, {mimeType: mime, audioBitsPerSecond: 32000}); chunks = []; stopping = false;
       recorder.ondataavailable = e => { if (e.data.size) { chunks.push(e.data); } };
       recorder.onstop = async () => {
+        activeVoice = null;
         if (stopping) { return; }
-        voiceMime = mime.split(";")[0]; voiceBlob = new Blob(chunks, {type: voiceMime}); chunks = [];
-        await ai("voice", {}, voiceBlob, voiceMime);
+        const type = mime.split(";")[0];
+        voiceJob = {blob: new Blob(chunks, {type}), mime: type, network}; chunks = [];
+        await ai("voice", {network}, voiceJob.blob, voiceJob.mime);
       };
-      recorder.onerror = () => { stopVoice(false); report($(".voice-status"), T.voice_unsupported); };
-      $(".voice-status").replaceChildren(); recorder.start(); recording = true; started = Date.now(); ticker = setInterval(tick, 200); tick();
+      recorder.onerror = () => { stopVoice(false); report(line, T.voice_unsupported); };
+      // one recording on the page: every other «Голос» line is cleared and its button locked
+      all(".voice-status").forEach(el => el.replaceChildren());
+      activeVoice = voice; recorder.start(); recording = true; started = Date.now(); ticker = setInterval(tick, 200); tick();
       voice.setAttribute("aria-pressed", "true");
     } catch (err) {
-      stopTracks(); report($(".voice-status"), err.name === "NotAllowedError" ? T.voice_denied :
+      stopTracks(); activeVoice = null; report(line, err.name === "NotAllowedError" ? T.voice_denied :
         err.name === "NotFoundError" ? T.voice_missing : T.voice_unsupported);
     } finally { setBusy(false); }
+  }
+  root.addEventListener("click", e => {
+    const voice = e.target.closest("[data-op=voice]");
+    if (voice && root.contains(voice)) { toggleVoice(voice); }
   });
   window.addEventListener("pagehide", () => { disposed = true; stopVoice(false); });
   window.MFCreate.ai = ai;

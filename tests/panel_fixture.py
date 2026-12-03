@@ -760,7 +760,7 @@ def build_create(root: str, key=True, ledger_usd=None, live_widths=()) -> Fixtur
     profile.save(fx.paths.content, AUTHOR_PROFILE, fx.now)
     store = drafts.Store(fx.paths.content, fx.clock, fx.machine_tz)
     fx.create_ids = {}
-    states = [f"{state}-{w}" for w in live_widths for state in ("topics-loading", "expand-loading", "expand-texts", "voice", "behaviour", "autoretry")] if live_widths else ["topics", "own-topic", "texts", "over-limit", "error"]
+    states = [f"{state}-{w}" for w in live_widths for state in ("topics-loading", "expand-loading", "expand-texts", "voice", "behaviour", "autoretry", "voicecard-recording", "voicecard-done", "voicecard-over")] if live_widths else ["topics", "own-topic", "texts", "over-limit", "error"]
     for i, name in enumerate(states):
         with mock.patch("factory.authoring.drafts.secrets.token_hex", return_value=f"{i + 1:04x}"):
             d = store.create(fx.paths.stock, "my-photos", ids[i % len(ids)], key)
@@ -768,10 +768,12 @@ def build_create(root: str, key=True, ledger_usd=None, live_widths=()) -> Fixtur
             d["topics_auto"] = "pending" if name.startswith(("topics-loading", "autoretry")) else "done" if key else "manual"
             d["topics"] = [] if name.startswith(("own-topic", "voice", "autoretry")) else TOPICS
             d["topic"] = "Прогулянка і робочі звички" if not d["topics"] else TOPICS[1]["title"] + " — " + TOPICS[1]["angle"]
-            if name in ("texts", "over-limit") or name.startswith("behaviour"):
+            if name in ("texts", "over-limit") or name.startswith(("behaviour", "voicecard")):
                 d["variants"] = {n: {"text": t, "lang": drafts.LANGS[n], "source": "gemini"} for n, t in TEXTS.items()}
                 if name == "over-limit":
                     d["variants"]["x"]["text"] = "x" * 312
+                if name.startswith("voicecard-over"):   # no room for the 24-character dictation
+                    d["variants"]["facebook"]["text"] = ("Сьогодні я обираю сповільнитися. " * 200)[:4990]
             if name == "error":
                 d["error"] = {"op": "topics", "text": "Не удалось получить темы от Gemini", "ts": config.iso_utc(fx.now)}
         store.update(d["id"], fill)

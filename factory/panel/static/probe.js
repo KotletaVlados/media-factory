@@ -523,7 +523,7 @@
     var state = new URLSearchParams(location.search).get("probe_create");
     if (!state) { return; }
     var root = document.querySelector("[data-create]");
-    var anchored = ["create-texts", "create-over-limit"];
+    var anchored = ["create-texts", "create-over-limit", "create-voicecard-recording", "create-voicecard-done", "create-voicecard-over"];
     var out = {state: state, problems: [], busy: [], defining: []};
     window.MFProbeAuthor = out;
     async function until(predicate, label, timeout) {
@@ -649,6 +649,63 @@
           source.stop(); await audioContext.close(); window.fetch = realFetch;
           return {calls: voiceCalls, energy: energy, transcript: document.querySelector("#topic").value};
         };
+      } else if (state === "create-voicecard-recording" || state === "create-voicecard-done" || state === "create-voicecard-over") {
+        // §8.5 «Голос» in a text card: one recording on the page, the dictation appended to that
+        // card's text (a refusal over 5 000 keeps it whole); every reply comes from FakeGemini.
+        var Cv = JSON.parse(root.dataset.create), Tv = Cv.strings;
+        var net = state === "create-voicecard-over" ? "facebook" : "linkedin";
+        var cardV = document.querySelector('.create-text[data-network="' + net + '"]');
+        var vbtn = cardV.querySelector('[data-op="voice"]'), vline = cardV.querySelector(".voice-status");
+        var sline = cardV.querySelector(".save-status"), editorV = cardV.querySelector("textarea"), oldText = editorV.value;
+        var topicV = document.querySelector("#topic").value;
+        var actx = new AudioContext(), tone = actx.createOscillator(); tone.frequency.value = 250;
+        var sinkV = actx.createMediaStreamDestination(); tone.connect(sinkV); tone.start(); await actx.resume();
+        navigator.mediaDevices.getUserMedia = async function () { return sinkV.stream; };
+        var voicePosts = [], realFetchV = window.fetch;
+        window.fetch = function (url, options) {
+          if (String(url).indexOf("/voice") > 0) { voicePosts.push(String(url)); }
+          return realFetchV(url, options);
+        };
+        var others = function () { return Array.from(document.querySelectorAll('[data-op="voice"]')).filter(function (b) { return b !== vbtn; }); };
+        vbtn.click();
+        await until(function () { return vbtn.textContent.indexOf("0:01") >= 0; }, "card voice timer");
+        cardV.querySelector(".text-voice").scrollIntoView({block: "center"});   // a tall card: the dictation row is the target
+        var spend = Array.from(document.querySelectorAll('[data-op]')).filter(function (b) { return b !== vbtn; });
+        if (vbtn.getAttribute("aria-pressed") !== "true" || vbtn.textContent.indexOf(Tv.stop + " · 0:0") !== 0) { out.problems.push("recording button: " + vbtn.textContent); }
+        if (others().length !== 4 || !others().every(function (b) { return b.disabled && b.getAttribute("aria-pressed") === "false"; })) { out.problems.push("another «Голос» is not locked while recording"); }
+        if (!spend.every(function (b) { return b.disabled; })) { out.problems.push("a spend button is live while recording"); }
+        if (vline.textContent !== "" || sline.textContent !== "") { out.problems.push("the timer shows twice: " + vline.textContent + "|" + sline.textContent); }
+        see('.create-text[data-network="' + net + '"] [data-op="voice"]', Tv.stop + " · 0:0");
+        looks('[data-op]:disabled');
+        if (state !== "create-voicecard-recording") {
+          window.MFCreate.stopVoice();
+          await until(function () { return voicePosts.length === 1 && root.getAttribute("aria-busy") === "false"; }, "card voice answered");
+          cardV.querySelector(".text-voice").scrollIntoView({block: "center"});   // the card's dictation row is what the frame shows
+          var spoken = "Утренняя пробежка у моря";
+          if (voicePosts[0].indexOf("/voice?network=" + net) < 0) { out.problems.push("posted to " + voicePosts[0]); }
+          if (!others().concat([vbtn]).every(function (b) { return !b.disabled && b.getAttribute("aria-pressed") === "false" && b.textContent === Tv.voice + " · " + Cv.bounds.voice; })) {
+            out.problems.push("a «Голос» button did not return to its first state");
+          }
+          var pageV = new DOMParser().parseFromString(await (await realFetchV(location.pathname)).text(), "text/html");
+          var serverCard = pageV.querySelector('.create-text[data-network="' + net + '"]');
+          if (state === "create-voicecard-done") {
+            if (editorV.value !== oldText + " " + spoken) { out.problems.push("the card text is not the old text + the dictation"); }
+            if (sline.textContent !== Tv.saved || vline.textContent !== "") { out.problems.push("after the dictation: " + sline.textContent + "|" + vline.textContent); }
+            if (serverCard.querySelector("textarea").value !== editorV.value) { out.problems.push("the stored text differs from the card"); }
+            if (serverCard.querySelector(".text-check").textContent !== cardV.querySelector(".text-check").textContent) { out.problems.push("the count line is not the server's"); }
+            if (document.querySelector("#topic").value !== topicV) { out.problems.push("the topic changed"); }
+            see('.create-text[data-network="' + net + '"] .text-check', "знаков");
+            see('.create-text[data-network="' + net + '"] .save-status', Tv.saved);
+          } else {
+            var alertV = vline.querySelector('[role="alert"]'), retryV = vline.querySelector("button");
+            if (!alertV || alertV.textContent.indexOf("Расшифровка не поместилась") !== 0 || alertV.textContent.indexOf("5 000") < 0 ||
+                !retryV || retryV.textContent !== Tv.voice_retry) { out.problems.push("the refusal: " + vline.textContent); }
+            if (editorV.value !== oldText || serverCard.querySelector("textarea").value !== oldText) { out.problems.push("the refused dictation changed the text"); }
+            if (!document.querySelector(".create-error").hidden || sline.textContent !== "") { out.problems.push("the refusal shows twice or as saved"); }
+            see('.create-text[data-network="' + net + '"] .voice-status', "Расшифровка не поместилась");
+          }
+        }
+        tone.stop(); await actx.close(); window.fetch = realFetchV;
       } else if (state === "create-behaviour") {
         // Browser behaviour of acceptance items 6, 7 and 9, driven in the page: every Gemini reply
         // comes from FakeGemini; the clock is faked only where the check says so.
