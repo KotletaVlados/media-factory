@@ -649,8 +649,8 @@ POST …/v1beta/interactions          (headers as §8.4)
 
 **A card's dictation (`?network=`).** The audio route takes an optional query `network=x|linkedin|
 instagram|facebook`; no query (or an empty value) is the topic. Any other value, a repeated
-`network`, or any other query key is refused with 400 «неверная сеть» before the body is
-read into a reservation. The body, its limit, the signature check, the model, the prompt and the
+`network`, or any other query key is refused with 400 «неверная сеть» before any
+reservation or request. The body, its limit, the signature check, the model, the prompt and the
 reservation are the topic's, so the bound of §11.2 and the ledger row (`op: voice`) are the same.
 Before the reservation a card with no text yet answers 409 «сначала разверните тему», and a card
 that has no room for one more character after the separator (its text is 4 999 characters or more)
